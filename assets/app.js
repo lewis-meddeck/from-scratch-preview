@@ -1,6 +1,8 @@
 import { mockupSVG } from './mockup.js';
 
-const DATA = window.FS_DATA;
+// Page data is a JSON block (not inline script), so the Content-Security-Policy can block inline scripts.
+const DATA = window.FS_DATA || JSON.parse(document.getElementById('fs-data').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ROOT = document.body.dataset.root || '';
 const EXT = document.body.dataset.ext ?? '.html';
 const byHandle = Object.fromEntries(DATA.products.map(p => [p.handle, p]));
@@ -37,7 +39,7 @@ function thumbFor(p, options) {
   const label = options.Design || options.Colour || p.title;
   if (p.images && p.images.length) {
     const match = p.images.find(i => i.design && i.design === (options.Design || options.Colour)) || p.images[0];
-    return `<img src="${ROOT}${match.src}" alt="">`;
+    return `<img src="${ROOT}${esc(match.src)}" alt="">`;
   }
   return mockupSVG(p.garment, label, p.options.some(o => o.name === 'Design') ? {} : { text: 'From Scratch' });
 }
@@ -56,17 +58,19 @@ function renderCart() {
   $('#cart-foot').hidden = false;
   items.innerHTML = cart.map(l => {
     const p = byHandle[l.handle];
-    const opts = Object.entries(l.options).map(([k, v]) => `${k}: ${v}`).join(' · ');
+    const opts = esc(Object.entries(l.options).map(([k, v]) => `${k}: ${v}`).join(' · '));
     return `<div class="line" data-key="${encodeURIComponent(l.key)}">
       <div class="thumb">${thumbFor(p, l.options)}</div>
-      <div><div class="name">${p.title}</div><div class="opts">${opts}</div>
-        <div class="qty"><button type="button" data-d="-1" aria-label="Decrease quantity">−</button><input type="number" min="1" max="10" value="${l.qty}" aria-label="Quantity"><button type="button" data-d="1" aria-label="Increase quantity">+</button></div></div>
+      <div><div class="name">${esc(p.title)}</div><div class="opts">${opts}</div>
+        <div class="qty"><button type="button" data-d="-1" aria-label="Decrease quantity">−</button><input type="number" min="1" max="10" value="${Number(l.qty) || 1}" aria-label="Quantity"><button type="button" data-d="1" aria-label="Increase quantity">+</button></div></div>
       <div class="right"><span class="price">${money(priceFor(p, l.options) * l.qty)}</span><button type="button" class="remove">Remove</button></div>
     </div>`;
   }).join('');
   const sub = subtotal();
   $('#cart-subtotal').textContent = money(sub);
-  if (!ship?.freeOver) { $('#ship-note').textContent = 'Shipping is calculated at checkout.'; return; }
+  if (ship?.live) { requestQuote(); if (!ship.freeOver) { $('#ship-note').textContent = 'Shipping is Canada Post\'s price for your order\'s weight and address.'; return; } }
+  else if (ship) { showFlatShipping(sub); if (!ship.freeOver) { $('#ship-note').textContent = ''; return; } }
+  else { $('#ship-note').textContent = 'Shipping is calculated at checkout.'; return; }
   const left = ship.freeOver - sub;
   $('#ship-note').textContent = left > 0
     ? `You're ${money(left)} away from free shipping. Shipping and any taxes are calculated at checkout.`
@@ -101,6 +105,48 @@ $('#menu-btn')?.addEventListener('click', () => {
   $('#menu-btn').setAttribute('aria-expanded', String(open));
 });
 
+/* ---------------- flat shipping price (same sums as lib/shipping.js; the server checks it again) ---------------- */
+function showFlatShipping(sub) {
+  const ship = DATA.site.shipping, out = $('#ship-amount'); if (!out) return;
+  const country = $('#ship-country')?.value; const r = ship.rates?.[country]; if (!r) { out.textContent = ''; return; }
+  try { localStorage.setItem(SHIP_KEY, JSON.stringify({ country, postal: '' })); } catch {}
+  const contents = cart.reduce((g, l) => g + (byHandle[l.handle].grams || 0) * l.qty, 0);
+  const box = ship.parcels.find(b => contents <= b.maxContents) || ship.parcels[ship.parcels.length - 1];
+  const heavy = r.heavyPrice != null && contents + box.tare > ship.heavyOverGrams;
+  const free = ship.freeOver && sub >= ship.freeOver;
+  $('#ship-label').textContent = free ? 'Shipping' : (heavy ? 'Shipping (larger order)' : 'Shipping');
+  out.textContent = free ? 'Free' : money(heavy ? r.heavyPrice : r.price);
+  $('#ship-days') && ($('#ship-days').textContent = r.minDays ? `Arrives in ${r.minDays} to ${r.maxDays} business days, including making it.` : '');
+}
+
+/* ---------------- live shipping price ---------------- */
+var SHIP_KEY = 'fs-ship-v1'; // var: renderCart can run before this line
+const dest = () => ({ country: $('#ship-country')?.value || '', postal: ($('#ship-postal')?.value || '').trim() });
+try { const d = JSON.parse(localStorage.getItem(SHIP_KEY) || 'null'); if (d && $('#ship-country')) { if ($('#ship-country').options && [...$('#ship-country').options].some(o => o.value === d.country)) $('#ship-country').value = d.country; if ($('#ship-postal')) $('#ship-postal').value = d.postal || ''; } } catch {}
+var quoteTimer, quoteSeq = 0; // var: renderCart can run before this line
+function requestQuote() {
+  clearTimeout(quoteTimer);
+  quoteTimer = setTimeout(async () => {
+    const out = $('#ship-amount'); if (!out || !cart.length) return;
+    const d = dest();
+    try { localStorage.setItem(SHIP_KEY, JSON.stringify(d)); } catch {}
+    const needsCode = d.country === 'CA' || d.country === 'US';
+    if (needsCode && d.postal.replace(/\s/g, '').length < 5) { out.textContent = 'Enter your postal code'; return; }
+    const seq = ++quoteSeq; out.textContent = 'Working it out…';
+    try {
+      const res = await fetch(ROOT + 'api/shipping-quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...d, items: cart.map(l => ({ handle: l.handle, options: l.options, qty: l.qty })) }) });
+      const q = await res.json().catch(() => ({}));
+      if (seq !== quoteSeq) return;
+      if (!res.ok) { out.textContent = q.message || 'Not available'; return; }
+      $('#ship-label').textContent = q.label || 'Shipping';
+      out.textContent = q.amount === 0 ? 'Free' : money(q.amount);
+    } catch { if (seq === quoteSeq) out.textContent = 'Shown at checkout'; }
+  }, 400);
+}
+$('#ship-country')?.addEventListener('change', () => DATA.site.shipping?.live ? requestQuote() : renderCart());
+$('#ship-postal')?.addEventListener('input', requestQuote);
+
 /* ---------------- checkout ---------------- */
 $('#checkout-btn')?.addEventListener('click', async () => {
   const btn = $('#checkout-btn'); const err = $('#checkout-error');
@@ -108,7 +154,7 @@ $('#checkout-btn')?.addEventListener('click', async () => {
   try {
     const res = await fetch(ROOT + 'api/checkout', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: cart.map(l => ({ handle: l.handle, options: l.options, qty: l.qty })) })
+      body: JSON.stringify({ ...dest(), items: cart.map(l => ({ handle: l.handle, options: l.options, qty: l.qty })) })
     });
     const out = await res.json().catch(() => ({}));
     if (res.ok && out.url) { window.location.href = out.url; return; }
@@ -116,8 +162,9 @@ $('#checkout-btn')?.addEventListener('click', async () => {
       ? 'Online checkout isn\'t switched on yet. Please email us to order.'
       : (out.message || 'Checkout is unavailable right now. Please try again or email us.'));
   } catch (e) {
-    err.innerHTML = (e.message && !e.message.startsWith('Failed') && !e.message.includes('JSON') ? e.message : 'Checkout isn\'t available in this preview.')
-      + ` <a href="mailto:${DATA.site.email}">${DATA.site.email}</a>`;
+    const a = document.createElement('a');
+    a.href = `mailto:${DATA.site.email}`; a.textContent = DATA.site.email;
+    err.replaceChildren((e.message && !e.message.startsWith('Failed') && !e.message.includes('JSON') ? e.message : 'Checkout isn\'t available in this preview.') + ' ', a);
   } finally { btn.disabled = false; btn.textContent = 'Checkout'; }
 });
 
@@ -169,7 +216,7 @@ if (pdp) {
     if (p.images && p.images.length) {
       // Show the photo tagged with the chosen design or colour, if there is one.
       const pick = p.images.find(i => i.design && i.design === (o.Design || o.Colour));
-      if (pick) stage.innerHTML = `<img src="${ROOT}${pick.src}" alt="${pick.alt || p.title}">`;
+      if (pick) stage.innerHTML = `<img src="${ROOT}${esc(pick.src)}" alt="${esc(pick.alt || p.title)}">`;
       return;
     }
     stage.innerHTML = mockupSVG(p.garment, o.Design || o.Colour || '', hasDesign ? {} : { text: 'From Scratch' });
@@ -197,7 +244,7 @@ if (pdp) {
     const th = e.target.closest('.thumbs button');
     if (th) {
       $$('.thumbs button').forEach(b => b.setAttribute('aria-pressed', String(b === th)));
-      stage.innerHTML = `<img src="${th.dataset.src}" alt="${p.title}">`;
+      stage.innerHTML = `<img src="${esc(th.dataset.src)}" alt="${esc(p.title)}">`;
     }
   });
   $('#add-form').addEventListener('submit', e => {

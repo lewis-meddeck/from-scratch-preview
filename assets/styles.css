@@ -254,6 +254,16 @@ body.cart-open .drawer { transform: none; }
 .drawer footer { padding: 18px 22px 22px; border-top: 1px solid var(--line); }
 .totals { display: flex; justify-content: space-between; font-weight: 600; font-size: 16px; margin-bottom: 6px; }
 .ship-note { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+.ship-dest { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 10px; }
+.ship-dest label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.ship-dest select, .ship-dest input { font: inherit; font-size: 16px; color: var(--text); padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; width: 100%; min-width: 0; }
+.ship-line { font-weight: 500; }
+.ship-dest.one { grid-template-columns: 1fr; }
+.ship-days { margin: -4px 0 8px; }
+.table-wrap { overflow-x: auto; margin: 0 0 16px; }
+.ship-table { border-collapse: collapse; width: 100%; font-size: 15px; }
+.ship-table th, .ship-table td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ship-table th { font-weight: 600; font-size: 13px; color: var(--muted); }
 .progress { height: 4px; border-radius: 4px; background: var(--bg-3); margin: 8px 0 14px; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--ink); }
 .empty { text-align: center; padding: 60px 10px; color: var(--muted); }
